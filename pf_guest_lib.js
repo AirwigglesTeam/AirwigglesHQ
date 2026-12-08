@@ -25,7 +25,9 @@ var MAX_GRANTS = 50;      // projects one guest can be given
 var MAX_GUESTS = 200;     // guest accounts in total
 var GUEST_TOKEN_SECONDS = 1209600;   // how long a guest sign-in lasts: 14 days, renewed each time the guest comes back (release 249; was one day since the 238 audit)
 var MAX_SUGG_PENDING = 20;   // suggestions one guest can have waiting for the team
-var MAX_SUGG_KEPT = 100;     // suggestions one guest can have in total (decided ones included)
+var MAX_SUGG_KEPT = 100;
+var MAX_OKR = 20;            // objectives sent to a guest when the team shows them (release 346)
+var MAX_KR = 15;             // key results per objective sent to a guest     // suggestions one guest can have in total (decided ones included)
 var MAX_GROUPS = 30;      // saved groups of guests
 var MAX_GROUP_MEMBERS = 100;
 
@@ -205,6 +207,18 @@ function projectStats(S, pid, today) {
   return out;
 }
 
+/* a project's objectives, cleaned: plain ids, wording cut to a sensible length, at most MAX_OKR objectives with MAX_KR key results each */
+function okrOf(p) {
+  var out = [];
+  (p && Array.isArray(p.okrs) ? p.okrs : []).forEach(function (o) {
+    if (!o || typeof o !== 'object' || !idOk(o.id) || out.length >= MAX_OKR) return;
+    var krs = [];
+    (Array.isArray(o.keyResults) ? o.keyResults : []).forEach(function (k) { if (k && typeof k === 'object' && idOk(k.id) && krs.length < MAX_KR) krs.push({ id: k.id, text: str(k.text, 200), done: k.done === true }); });
+    out.push({ id: o.id, objective: str(o.objective, 200), krs: krs });
+  });
+  return out;
+}
+
 /* What a guest is allowed to see of one shared project. A whitelist: every field is picked by name, so anything added to the app
    later (money, links, sponsors, emails, Slack ids, notes) stays on the server until it is added here on purpose.
    Assignees and labels are sent as plain names, never ids, emails or Slack ids. */
@@ -260,7 +274,11 @@ function shapeProject(S, pid, pend, gid) {
   });
   upd.sort(function (a, b) { return (b.d || '').localeCompare(a.d || '') || (b.at - a.at); });
   upd = upd.slice(0, MAX_UPDATES);
+  /* objectives and key results (release 346): only when the team switched them on for guests (guestOkr:true). Read only: id, wording, done. */
+  var okrs = [];
+  if (p.guestOkr === true) okrOf(p).forEach(function (o) { okrs.push({ id: o.id, objective: o.objective, krs: o.krs.map(function (k) { return { id: k.id, text: k.text, done: k.done }; }) }); });
   return {
+    okrs: okrs,
     project: { id: brief.id, name: brief.name, type: brief.type, description: str(p.description, 600), startDate: dateOk(p.startDate), endDate: dateOk(p.endDate), status: str(p.status, 20) },
     tasks: tasks,
     links: links,
@@ -1020,18 +1038,21 @@ function runtime(g) {
     try { recs = db.findRecordsByFilter('pf_comments', 'kind = "guest"', '-created', MAX_FEED, 0); } catch (e) { recs = []; }
     try { sg = db.findRecordsByFilter('pf_comments', 'kind = "suggest" && handledAt = ""', '-created', MAX_FEED, 0); } catch (e) { sg = []; }   // suggestions still waiting
     var items = recs.map(function (r) { var c = shapeComment(r); c.project = r.getString('project'); return c; });
-    sg.forEach(function (r) { var q = suggParse(r); if (q.s) return; items.push({ id: r.id, task: '', who: q.who || 'Guest', guest: true, at: q.at, text: q.t, handled: false, suggest: true, project: q.project }); });
+    sg.forEach(function (r) { var q = suggParse(r); if (q.s) return; items.push({ id: r.id, task: '', who: q.who || 'Guest', guest: true, at: q.at, text: q.t, handled: false, suggest: true, okr: q.k === 'okr', project: q.project }); });
     items.sort(function (a, b) { return a.at < b.at ? 1 : a.at > b.at ? -1 : 0; });
     return { ok: true, items: items.slice(0, MAX_FEED) };
   }
   /* ---- guests suggesting tasks (release 259). A suggestion is a row in the comments collection with kind "suggest" (no new collection):
      body holds {t: title, n: note, d: due, s: '' | 'ok' | 'no'}; handledAt / handledBy say when and who decided. The team accepts it
      (the app then makes the task) or declines it; the guest only ever sees their own, with the word Suggested / Accepted / Declined. ---- */
+  var OKR_OPS = ['add', 'reword', 'done'];
   function suggParse(rec) {
     var o = {};
     try { o = JSON.parse(rec.getString('body') || '{}'); } catch (e) { o = {}; }
     if (!o || typeof o !== 'object') o = {};
-    return { id: rec.id, t: str(o.t, 100), n: str(o.n, 400), d: dateOk(o.d), s: o.s === 'ok' || o.s === 'no' ? o.s : '', at: String(rec.getString('created') || ''), who: str(rec.getString('author'), 60), by: str(rec.getString('handledBy'), 60), project: rec.getString('project') };
+    var q = { id: rec.id, t: str(o.t, o.k === 'okr' ? 200 : 100), n: str(o.n, 400), d: dateOk(o.d), s: o.s === 'ok' || o.s === 'no' ? o.s : '', at: String(rec.getString('created') || ''), who: str(rec.getString('author'), 60), by: str(rec.getString('handledBy'), 60), project: rec.getString('project') };
+    if (o.k === 'okr' && OKR_OPS.indexOf(o.op) >= 0) { q.k = 'okr'; q.op = o.op; q.o = idOk(o.o) ? o.o : ''; q.r = idOk(o.r) ? o.r : ''; q.was = str(o.was, 200); q.ob = str(o.ob, 200); }   // a change to the objectives (release 346)
+    return q;
   }
   function suggOf(guestId) {
     var recs = [];
@@ -1040,6 +1061,7 @@ function runtime(g) {
   }
   /* guest: suggest a task for a shared project */
   function guestSuggest(rec, body, now) {
+    if (body && body.kind === 'okr') return guestSuggestOkr(rec, body);
     var pid = body && body.project, title = suggTitle(body && body.title), note = suggNote(body && body.note), due = dateOk(body && body.due);
     if (!idOk(pid)) return { code: 400, body: { ok: false, error: 'bad request' } };
     if (!title) return { code: 400, body: { ok: false, error: 'give the task a short name first' } };
@@ -1054,15 +1076,43 @@ function runtime(g) {
     var q = suggParse(c); delete q.who; delete q.by; delete q.project;
     return { code: 200, body: { ok: true, suggestion: q } };
   }
+  /* guest: suggest a change to the objectives (release 346): a new key result, new wording for one, or that one is done. Only when the team shows
+     the objectives to guests; the same limits as task suggestions. The team app applies it when someone presses Accept. */
+  function guestSuggestOkr(rec, body) {
+    var pid = body.project, op = body.op, note = suggNote(body.note);
+    var text = typeof body.text === 'string' ? body.text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    if (!idOk(pid) || OKR_OPS.indexOf(op) < 0 || !idOk(body.okr) || (op !== 'add' && !idOk(body.kr))) return { code: 400, body: { ok: false, error: 'bad request' } };
+    if (op !== 'done' && !text) return { code: 400, body: { ok: false, error: op === 'add' ? 'write the key result first' : 'write the new wording first' } };
+    if (suggLinky(text) || suggLinky(note)) return { code: 400, body: { ok: false, error: 'web addresses cannot be sent in a suggestion: describe it in words instead' } };
+    var S = state();
+    if (!S || !hasGrant(rec.getString('grants') || '[]', pid) || !projectBrief(S, pid)) return { code: 404, body: { ok: false, error: 'not found' } };
+    var p = null, i;
+    for (i = 0; i < S.projects.length; i++) if (S.projects[i] && S.projects[i].id === pid) { p = S.projects[i]; break; }
+    if (!p || p.guestOkr !== true) return { code: 404, body: { ok: false, error: 'not found' } };
+    var ob = null, kr = null;
+    okrOf(p).forEach(function (o) { if (o.id === body.okr) ob = o; });
+    if (!ob) return { code: 404, body: { ok: false, error: 'that objective is no longer there: press Refresh' } };
+    if (op !== 'add') { ob.krs.forEach(function (k) { if (k.id === body.kr) kr = k; }); if (!kr) return { code: 404, body: { ok: false, error: 'that key result is no longer there: press Refresh' } }; }
+    if (op === 'done' && kr.done) return { code: 409, body: { ok: false, error: 'that key result is already done' } };
+    if (op === 'reword' && text === kr.text) return { code: 400, body: { ok: false, error: 'the new wording is the same as the old one' } };
+    if (op === 'add' && ob.krs.length >= MAX_KR) return { code: 409, body: { ok: false, error: 'that objective has the most key results allowed' } };
+    var mine = suggOf(rec.id);
+    if (mine.length >= MAX_SUGG_KEPT) return { code: 409, body: { ok: false, error: 'you have sent the most suggestions allowed' } };
+    if (mine.filter(function (r) { return !suggParse(r).s; }).length >= MAX_SUGG_PENDING) return { code: 429, body: { ok: false, error: 'you already have ' + MAX_SUGG_PENDING + ' suggestions waiting for the team' } };
+    var c = addComment(pid, '', 'suggest', rec.id, rec.getString('name') || String(rec.getString('email')).split('@')[0],
+      JSON.stringify({ t: op === 'done' ? kr.text : text, n: note, d: '', s: '', k: 'okr', op: op, o: ob.id, r: kr ? kr.id : '', was: kr ? kr.text : '', ob: ob.objective }));
+    var q = suggParse(c); delete q.who; delete q.by; delete q.project;
+    return { code: 200, body: { ok: true, suggestion: q } };
+  }
   function suggTitle(v) { return typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) : ''; }
   function suggNote(v) { return typeof v === 'string' ? cleanComment(v).slice(0, 400) : ''; }
   function suggLinky(v) { return /(https?:\/\/|www\.|[a-z0-9]\.(com|org|net|io|uk|app|dev|co)\b)/i.test(String(v || '')); }
   /* team: the suggestions of one project (any team account, like replying) */
-  function teamSuggestions(pid) {
+  function teamSuggestions(pid, withOkr) {
     if (!idOk(pid)) return { code: 400, body: { ok: false, error: 'bad request' } };
     var recs = [];
     try { recs = db.findRecordsByFilter('pf_comments', 'kind = "suggest" && project = {:p}', '-created', 100, 0, { p: pid }); } catch (e) { recs = []; }
-    return { code: 200, body: { ok: true, items: recs.map(suggParse) } };
+    return { code: 200, body: { ok: true, items: recs.map(suggParse).filter(function (q) { return withOkr === true || q.k !== 'okr'; }) } };   // an older team app (no okr=1) never sees objective suggestions, so it cannot turn one into a task
   }
   /* team: accept or decline. Only a waiting one can be decided, so two people pressing Accept cannot both make the task. */
   function suggestionDecide(user, body, now) {
@@ -1120,7 +1170,7 @@ function runtime(g) {
     var out = shapeProject(S, pid, pendingMap(rec.id), rec.id);
     if (out) {
       out.comments = commentsOfProject(pid); touchOpened(rec, pid);
-      out.suggestions = suggOf(rec.id).map(suggParse).filter(function (q) { return q.project === pid; }).slice(0, 30).map(function (q) { return { id: q.id, t: q.t, n: q.n, d: q.d, s: q.s, at: q.at }; });
+      out.suggestions = suggOf(rec.id).map(suggParse).filter(function (q) { return q.project === pid; }).slice(0, 30).map(function (q) { var x = { id: q.id, t: q.t, n: q.n, d: q.d, s: q.s, at: q.at }; if (q.k) { x.k = q.k; x.op = q.op; x.o = q.o; } return x; });
     }
     return out ? { code: 200, body: out } : { code: 404, body: { ok: false, error: 'not found' } };
   }

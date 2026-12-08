@@ -140,6 +140,18 @@ function guestSuggestText(S, c, appUrl) {
   (S.members || []).forEach(function (m) { if (m && pr && m.id === pr.ownerId) own = m; });
   var b = {}; try { b = JSON.parse(c.body || '{}') || {}; } catch (e) { b = {}; }
   var who = esc(String(c.who || 'A guest').slice(0, 60));
+  if (b.k === 'okr') {   // a change to the objectives (release 346)
+    var what = b.op === 'add' ? 'Add a key result' : b.op === 'reword' ? 'Reword a key result' : 'Mark a key result done';
+    var h2 = '*\uD83D\uDCA1 ' + who + ' (guest) suggested a change to the objectives*';
+    if (pr) h2 += ' of <' + link(appUrl, 'project', pr.id) + '|' + esc(String(pr.name || 'Project').slice(0, 60)) + '>';
+    var l2 = ['> ' + what + (b.ob ? ' under _' + esc(String(b.ob).slice(0, 120)) + '_' : '') + ':'];
+    if (b.op === 'reword' && b.was) l2.push('> ~' + esc(String(b.was).slice(0, 200)) + '~');
+    l2.push('> *' + esc(String(b.t || '').slice(0, 200)) + '*');
+    if (b.n) l2.push('> ' + esc(String(b.n).slice(0, 400)).replace(/\r?\n/g, '\n> '));
+    var t2 = 'Accept or decline it under Objectives on the project page.';
+    if (own && idOk(own.slackId)) t2 = '<@' + own.slackId + '> ' + t2;
+    return h2 + '\n' + l2.join('\n') + '\n' + t2;
+  }
   var head = '*\uD83D\uDCA1 ' + who + ' (guest) suggested a task*';
   if (pr) head += ' for <' + link(appUrl, 'project', pr.id) + '|' + esc(String(pr.name || 'Project').slice(0, 60)) + '>';
   var lines = ['> *' + esc(String(b.t || 'Untitled').slice(0, 120)) + '*'];

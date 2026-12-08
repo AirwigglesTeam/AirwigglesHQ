@@ -229,8 +229,9 @@ if (typeof onBootstrap === "function") {
     try {
       const L = require(`${__hooks}/pf_guest_lib.js`);
       let v = "";
-      try { v = String(e.request.url.query().get("project") || ""); } catch (x) {}
-      const r = L.runtime({ app: $app, Record: Record, Collection: Collection, security: $security, TextField: TextField }).teamSuggestions(v);
+      let ok = false;
+      try { v = String(e.request.url.query().get("project") || ""); ok = String(e.request.url.query().get("okr") || "") === "1"; } catch (x) {}
+      const r = L.runtime({ app: $app, Record: Record, Collection: Collection, security: $security, TextField: TextField }).teamSuggestions(v, ok);
       return e.json(r.code, r.body);
     } catch (err) { return e.json(500, { ok: false, error: "suggestions failed" }); }
   }, $apis.requireAuth("users"));
